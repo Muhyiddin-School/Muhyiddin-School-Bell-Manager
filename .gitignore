@@ -1,5 +1,6 @@
 # Generated portable application and build output
 Portable/
+PortableBuild/
 portable-build-work/
 build/
 dist/
@@ -8,12 +9,6 @@ dist/
 # Python runtime installers and extracted private runtimes
 Program_Files/Python*/
 Program_Files/python-*-amd64.exe
-
-# FFmpeg is downloaded by the app when compressed audio needs decoding
-Program_Files/FFmpeg/ffmpeg.exe
-Program_Files/FFmpeg/ffmpeg-version.txt
-Program_Files/FFmpeg/*.zip
-Program_Files/FFmpeg/*.part
 
 # Python cache and local environments
 __pycache__/
