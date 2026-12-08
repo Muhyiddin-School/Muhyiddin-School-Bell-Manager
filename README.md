@@ -1,14 +1,22 @@
-# Muhyiddin School Bell Manager — Python desktop app
+# Muhyiddin School Bell Manager
 
-A resizable Windows desktop app built with Python and Tkinter. `Start School Bell.bat` launches it and can install the included Python runtime with Tkinter if no compatible local Python is found.
+A resizable Windows desktop school bell app. The portable release runs without a separate Python installation; the source launcher requires Python with Tkinter.
 
 ## Features
-- Uses the supplied logo and icon, white UI, school color `#952929`, large clock and adjacent date.
-- Reads and saves the existing bell schedule and disabled weekdays.
-- Every scheduled bell time can be added or removed. The two built-in manual bell audio files are protected from deletion.
-- The two original Gaumee Salaam songs are protected from deletion or replacement.
-- Song and bell audio lists are taller, scrollable, and built from their folders. Added files are copied into the corresponding folders.
-- Every song is preloaded into memory when the app starts. One shared progress bar tracks the active song.
-- Rounded controls, later filename wrapping, and smaller delete buttons.
 
-Keep the app open and the computer awake for scheduled bells. FFmpeg is bundled for media decoding; license and build details are in `Program_Files/FFmpeg`.
+- White interface using the school color `#952929`, school logo and app icon, plus a large clock and date.
+- Loads and saves the existing bell schedule and disabled weekdays.
+- Scheduled bell times can be added and removed. Default manual bell audio files and the two Gaumee Salaam songs are protected from deletion.
+- Dynamic, scrollable song and manual bell lists. Added audio files are copied into their respective folders.
+- Plays songs and bells through Windows media support; songs have pause/resume, remaining-time, and progress controls.
+- On disabled weekdays, scheduled bells stay silent while manual bell controls remain available.
+
+## Portable release
+
+Run `Portable/SchoolBell/SchoolBell.exe` or its `Start School Bell.bat`. Keep the included `Bell_Settings`, `Bells_Audios`, `Music_And_Songs`, and `Program_Files` folders beside the executable. The `Portable/` directory is ignored by Git; publish it as a GitHub Release asset if you want users to download the ready-to-run app.
+
+Playback uses Windows codecs without FFmpeg. WAV, MP3, WMA, AAC/M4A, and supported MP4 audio are handled by Windows media components. OGG needs the Windows Web Media extension. Windows N/KN editions may need the Media Feature Pack. Songs stream from their files rather than being fully decoded into RAM.
+
+## Source launch
+
+`Start School Bell.bat` first looks for the portable executable, then tries a local Python runtime or the Windows Python launcher. The debug launcher keeps a console visible for diagnostics.

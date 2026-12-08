@@ -5,11 +5,12 @@ if exist "%~dp0Program_Files\Python313\python.exe" (
   "%~dp0Program_Files\Python313\python.exe" "%~dp0SchoolBell.py"
   goto end
 )
-if exist "C:\ZKBioTime\Python37\python.exe" (
-  "C:\ZKBioTime\Python37\python.exe" "%~dp0SchoolBell.py"
+where py >nul 2>nul
+if not errorlevel 1 (
+  py -3 "%~dp0SchoolBell.py"
   goto end
 )
-py -3 "%~dp0SchoolBell.py"
+echo Python with Tkinter was not found. Use the portable release or install Python.
 :end
 pause
 endlocal

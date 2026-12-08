@@ -1,17 +1,13 @@
 # -*- coding: utf-8 -*-
-import ctypes
 import datetime
 import json
 from collections import Counter
 import os
 import sys
 import subprocess
-import tempfile
 import shutil
-import wave
-import hashlib
-import urllib.request
-import zipfile
+import queue
+import threading
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
@@ -23,12 +19,8 @@ APP_FILE = os.path.join(SETTINGS, 'App_Settings.json')
 AUDIO_DIR = os.path.join(ROOT, 'Bells_Audios')
 SONG_DIR = os.path.join(ROOT, 'Music_And_Songs')
 IMG_DIR = os.path.join(ROOT, 'Program_Files', 'imgs')
-FFMPEG_DIR = os.path.join(ROOT, 'Program_Files', 'FFmpeg')
-FFMPEG = os.path.join(FFMPEG_DIR, 'ffmpeg.exe')
-FFMPEG_VERSION_FILE = os.path.join(FFMPEG_DIR, 'ffmpeg-version.txt')
-FFMPEG_VERSION_URL = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.ver'
-FFMPEG_ZIP_URL = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
-FFMPEG_SHA256_URL = FFMPEG_ZIP_URL + '.sha256'
+MEDIA_HELPER = os.path.join(ROOT, 'Program_Files', 'WindowsMediaPlayback.ps1')
+POWERSHELL = os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 ACCENT = '#952929'
 DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 PROTECTED_SONGS = {'GAUMEE SALAAM (NO MUSIC).wav', 'GAUMEE SALAAM (WITH MUSIC).mp3'}
@@ -74,46 +66,9 @@ class RoundedButton(tk.Canvas):
     def on_click(self,event=None):
         if self._enabled and self._command:self._command()
 
-class MCI:
-    def __init__(self):
-        self.winmm = ctypes.windll.winmm
-        self.winmm.mciSendStringW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p]
-        self.winmm.mciSendStringW.restype = ctypes.c_uint
-        self.winmm.mciGetErrorStringW.argtypes = [ctypes.c_uint, ctypes.c_wchar_p, ctypes.c_uint]
-        self.winmm.mciGetErrorStringW.restype = ctypes.c_int
-        self.opened = set()
-    def call(self, command):
-        buf = ctypes.create_unicode_buffer(512)
-        err = self.winmm.mciSendStringW(command, buf, 512, 0)
-        if err:
-            msg = ctypes.create_unicode_buffer(512)
-            self.winmm.mciGetErrorStringW(err, msg, 512)
-            raise RuntimeError(msg.value or 'Windows could not play this media file.')
-        return buf.value
-    def close(self, alias):
-        try: self.call('close ' + alias)
-        except Exception: pass
-        self.opened.discard(alias)
-    def open(self, path, alias):
-        self.close(alias)
-        ext = os.path.splitext(path)[1].lower()
-        kind = 'waveaudio' if ext == '.wav' else 'mpegvideo'
-        self.call('open "%s" type %s alias %s' % (path.replace('"',''), kind, alias))
-        self.opened.add(alias)
-        self.call('set %s time format milliseconds' % alias)
-        if ext == '.mp4':
-            try: self.call('window %s state hide' % alias)
-            except Exception: pass
-    def status(self, alias, key):
-        try: return int(self.call('status %s %s' % (alias, key)) or '0')
-        except Exception: return 0
-    def close_all(self):
-        for alias in list(self.opened): self.close(alias)
-
 class SchoolBellApp:
     def __init__(self, root):
         self.root = root
-        self.mci = MCI()
         self.bells = self.read_bells()
         self.disabled_days = self.read_disabled()
         self.song_files = self.list_files(SONG_DIR)
@@ -121,8 +76,11 @@ class SchoolBellApp:
         self.song_cache = {}
         self.current_song = None
         self.song_text_buttons=[];self.bell_text_buttons=[]
-        self.bell_temp = None
-        self._ffmpeg_checked = False
+        self.song_process = None
+        self.bell_process = None
+        self.media_events = queue.Queue()
+        self.current_bell_audio = None
+        self.song_position = 0
         self.last_minute = None
         self.song_loaded = False
         self.song_length = 0
@@ -237,7 +195,7 @@ class SchoolBellApp:
         self.table.bind('<<TreeviewSelect>>',lambda e:self.update_remove_bell_button())
         self.now_playing=ttk.Label(left,text='Ready',style='Card.TLabel',foreground='#777B84');self.now_playing.pack(anchor='w',pady=(10,0))
 
-        song=self.card(right,'School songs','All songs are loaded when the app starts',expand=True)
+        song=self.card(right,'School songs','Windows plays supported media directly',expand=True)
         song_actions=ttk.Frame(song,style='Card.TFrame');song_actions.pack(fill='x',pady=(11,5))
         self.add_song_btn=self.make_button(song_actions,'＋ Add song',self.add_song,soft=True);self.add_song_btn.pack(side='left')
         self.song_rows=self.scroll_rows(song,height=230)
@@ -328,84 +286,18 @@ class SchoolBellApp:
         sel=self.table.selection()
         if sel:self.play_bell(self.bells[int(sel[0])]['audio'])
 
-    def play_bell(self,audio):
-        path=os.path.join(AUDIO_DIR,audio)
-        try:
-            self.mci.open(path,'bell');self.mci.call('play bell');self.now_playing.configure(text='Playing bell: '+audio)
-        except Exception as e:messagebox.showerror('Bell audio error',str(e),parent=self.root)
-
-    def ensure_ffmpeg(self):
-        if self._ffmpeg_checked and os.path.isfile(FFMPEG):return
-        os.makedirs(FFMPEG_DIR,exist_ok=True)
-        current='';version_file=None
-        try:
-            with open(FFMPEG_VERSION_FILE,'r',encoding='utf-8') as f:current=f.read().strip()
-        except OSError:pass
-        try:
-            request=urllib.request.Request(FFMPEG_VERSION_URL,headers={'User-Agent':'Muhyiddin-School-Bell-Manager'})
-            with urllib.request.urlopen(request,timeout=20) as response:latest=response.read(200).decode('utf-8','replace').strip()
-        except Exception as e:
-            if os.path.isfile(FFMPEG):self._ffmpeg_checked=True;return
-            raise RuntimeError('Internet access is needed to download FFmpeg for MP3/other compressed audio. '+str(e))
-        if not latest:latest='latest'
-        if os.path.isfile(FFMPEG) and current==latest:
-            self._ffmpeg_checked=True;return
-        self.song_state.configure(text='Downloading/updating FFmpeg '+latest+'…')
-        self.root.update_idletasks()
-        archive=tempfile.NamedTemporaryFile(prefix='muhyiddin-ffmpeg-',suffix='.zip',delete=False);archive_path=archive.name;archive.close()
-        install_path=FFMPEG+'.new'
-        try:
-            request=urllib.request.Request(FFMPEG_SHA256_URL,headers={'User-Agent':'Muhyiddin-School-Bell-Manager'})
-            with urllib.request.urlopen(request,timeout=30) as response:expected=response.read(256).decode('ascii','replace').strip().split()[0].lower()
-            digest=hashlib.sha256();received=0
-            request=urllib.request.Request(FFMPEG_ZIP_URL,headers={'User-Agent':'Muhyiddin-School-Bell-Manager'})
-            with urllib.request.urlopen(request,timeout=60) as response, open(archive_path,'wb') as output:
-                total=int(response.headers.get('Content-Length') or 0)
-                while True:
-                    chunk=response.read(1024*1024)
-                    if not chunk:break
-                    output.write(chunk);digest.update(chunk);received+=len(chunk)
-                    if received%(8*1024*1024)<1024*1024:
-                        size='%.0f/%.0f MB'%(received/1048576,total/1048576) if total else '%.0f MB'%(received/1048576)
-                        self.song_state.configure(text='Downloading FFmpeg '+size+'…');self.root.update_idletasks()
-            if digest.hexdigest().lower()!=expected:raise RuntimeError('The FFmpeg download checksum did not match; the file was discarded.')
-            with zipfile.ZipFile(archive_path) as package:
-                candidates=[n for n in package.namelist() if n.lower().endswith('/bin/ffmpeg.exe')]
-                if not candidates:raise RuntimeError('The downloaded FFmpeg archive did not contain ffmpeg.exe.')
-                with package.open(candidates[0]) as source,open(install_path,'wb') as output:shutil.copyfileobj(source,output)
-            os.replace(install_path,FFMPEG)
-            with open(FFMPEG_VERSION_FILE,'w',encoding='utf-8') as f:f.write(latest+'\n')
-            self._ffmpeg_checked=True
-        finally:
-            for path in (archive_path,install_path):
-                try:os.remove(path)
-                except OSError:pass
-
     def decode_song(self,name):
-        source=os.path.join(SONG_DIR,name);temp_path=None;playback=source
-        if os.path.splitext(name)[1].lower()!='.wav':
-            self.ensure_ffmpeg()
-            fd,temp_path=tempfile.mkstemp(prefix='muhyiddin-song-',suffix='.wav');os.close(fd)
-            proc=subprocess.run([FFMPEG,'-hide_banner','-loglevel','error','-y','-i',source,'-vn','-ac','2','-ar','44100','-c:a','pcm_s16le',temp_path],stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-            if proc.returncode:
-                try:os.remove(temp_path)
-                except OSError:pass
-                raise RuntimeError(proc.stderr.decode('utf-8','replace')[-1000:] or 'Could not decode song.')
-            playback=temp_path
-        with open(playback,'rb') as f:data=f.read()
-        try:
-            with wave.open(playback,'rb') as w:length=int(1000.0*w.getnframes()/w.getframerate())
-        except Exception:length=0
-        return {'path':playback,'temp':temp_path,'data':data,'length':length}
+        source=os.path.join(SONG_DIR,name)
+        if not os.path.isfile(source):raise FileNotFoundError(source)
+        return {'path':source,'temp':None,'data':None,'length':0}
 
     def preload_all_songs(self):
         failures=[]
         for name in self.song_files:
             try:self.song_cache[name]=self.decode_song(name)
             except Exception as e:failures.append('%s: %s'%(name,e))
-        self.song_state.configure(text='Ready to play' if not failures else 'Some songs need attention')
-        if failures:
-            self.root.after(350,lambda:messagebox.showwarning('Some songs could not be loaded','\n'.join(failures),parent=self.root))
+        self.song_state.configure(text='Songs ready to play' if not failures else 'Some songs need attention')
+        if failures:self.root.after(350,lambda:messagebox.showwarning('Some songs could not be loaded','\n'.join(failures),parent=self.root))
 
     def refresh_song_buttons(self):
         for child in self.song_rows.winfo_children():child.destroy()
@@ -442,25 +334,22 @@ class SchoolBellApp:
             messagebox.showinfo('Default song','This original Gaumee Salaam song is protected and cannot be replaced.',parent=self.root);return
         if os.path.exists(dest) and not messagebox.askyesno('Replace song','Replace the existing song file?',parent=self.root):return
         if name==self.current_song:
-            self.mci.close('school_song');self.current_song=None;self.song_playing=False;self.song_loaded=False
+            self._stop_media('song');self.current_song=None;self.song_playing=False;self.song_loaded=False;self.song_paused=False
         if name in self.song_cache:self.discard_song_cache(name)
         try:
             shutil.copy2(path,dest);self.song_files=self.list_files(SONG_DIR);self.song_cache[name]=self.decode_song(name);self.refresh_song_buttons()
-            self.song_state.configure(text='Song added and loaded');messagebox.showinfo('Song added','The song was copied into Music_And_Songs and loaded into memory.',parent=self.root)
+            self.song_state.configure(text='Song added and ready');messagebox.showinfo('Song added','The song was copied into Music_And_Songs and is ready to play.',parent=self.root)
         except Exception as e:messagebox.showerror('Could not add song',str(e),parent=self.root);self.refresh_song_buttons()
 
     def discard_song_cache(self,name):
-        data=self.song_cache.pop(name,None)
-        if data and data.get('temp'):
-            try:os.remove(data['temp'])
-            except OSError:pass
+        self.song_cache.pop(name,None)
 
     def remove_song(self,name):
         if name in PROTECTED_SONGS:
             messagebox.showinfo('Default song','This original Gaumee Salaam song is protected and cannot be removed.',parent=self.root);return
         if not messagebox.askyesno('Remove song','Remove "%s" from Music_And_Songs?'%name,parent=self.root):return
         if name==self.current_song:
-            self.mci.close('school_song');self.current_song=None;self.song_playing=False;self.song_paused=False;self.progress['value']=0;self.remaining.configure(text='--:--');self.song_state.configure(text='Ready to play')
+            self._stop_media('song');self.current_song=None;self.song_playing=False;self.song_paused=False;self.song_loaded=False;self.progress['value']=0;self.remaining.configure(text='--:--');self.song_state.configure(text='Ready to play')
         self.discard_song_cache(name)
         if self.song_selected==name:self.song_selected='';self.save_app_settings()
         try:os.remove(os.path.join(SONG_DIR,name))
@@ -484,58 +373,127 @@ class SchoolBellApp:
         prompt='Remove "%s" from Bells_Audios?'%name
         if refs:prompt+='\n\nIt is used by %d scheduled bell(s), which will also be removed.'%refs
         if not messagebox.askyesno('Remove bell audio',prompt,parent=self.root):return
-        self.mci.close('bell')
-        if self.bell_temp:
-            try:os.remove(self.bell_temp)
-            except OSError:pass
-            self.bell_temp=None
+        if self.current_bell_audio==name:self._stop_media('bell');self.current_bell_audio=None
         try:os.remove(os.path.join(AUDIO_DIR,name))
         except OSError as e:messagebox.showerror('Could not remove bell audio',str(e),parent=self.root);return
         self.bells=[b for b in self.bells if b['audio']!=name];self.bell_files=self.list_files(AUDIO_DIR);self.save_settings();self.refresh_bells();self.refresh_bell_buttons()
 
+    def _start_media(self,path,kind,start_ms=0):
+        if not os.path.isfile(MEDIA_HELPER):raise RuntimeError('Windows media playback helper is missing.')
+        if not os.path.isfile(POWERSHELL):raise RuntimeError('Windows PowerShell is required for native media playback.')
+        command=[POWERSHELL,'-NoLogo','-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',MEDIA_HELPER,'-Path',path,'-StartPositionMs',str(int(start_ms))]
+        process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,universal_newlines=True,bufsize=1,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        threading.Thread(target=self._read_media_output,args=(kind,process),daemon=True).start()
+        return process
+
+    def _read_media_output(self,kind,process):
+        try:
+            for line in process.stdout:self.media_events.put((kind,process.pid,line.strip()))
+        except Exception as e:self.media_events.put((kind,process.pid,'ERROR|'+str(e)))
+
+    def _stop_media(self,kind):
+        attr='song_process' if kind=='song' else 'bell_process'
+        process=getattr(self,attr,None);setattr(self,attr,None)
+        if not process:return
+        try:
+            if process.poll() is None and process.stdin:
+                process.stdin.write('STOP\n');process.stdin.flush()
+                process.wait(timeout=1.5)
+        except Exception:
+            try:process.terminate();process.wait(timeout=1)
+            except Exception:pass
+        for pipe in (process.stdin,process.stdout):
+            try:
+                if pipe:pipe.close()
+            except Exception:pass
+
+    def _poll_media_events(self):
+        while True:
+            try:kind,pid,line=self.media_events.get_nowait()
+            except queue.Empty:break
+            attr='song_process' if kind=='song' else 'bell_process';process=getattr(self,attr,None)
+            if not process or process.pid!=pid:continue
+            tag,_,value=line.partition('|')
+            if tag=='READY' and kind=='song':
+                self.song_length=int(float(value or 0));self.song_loaded=True
+                self.song_state.configure(text='Playing: '+str(self.current_song or ''))
+            elif tag=='POS' and kind=='song':
+                try:self.song_position=int(float(value or 0))
+                except ValueError:pass
+            elif tag=='ENDED':
+                if kind=='song':
+                    self.song_position=self.song_length;self.song_playing=False;self.song_paused=False;self.song_state.configure(text='Song finished');self.refresh_song_buttons()
+                else:
+                    self.current_bell_audio=None;self.now_playing.configure(text='Ready')
+                setattr(self,attr,None)
+            elif tag=='ERROR':
+                if kind=='song':
+                    self.song_playing=False;self.song_paused=False;self.song_loaded=False;self.song_state.configure(text='Could not play song');self.refresh_song_buttons()
+                    messagebox.showerror('Song playback error',value or 'Windows could not play this media file.',parent=self.root)
+                else:
+                    self.current_bell_audio=None
+                    messagebox.showerror('Bell audio error',value or 'Windows could not play this media file.',parent=self.root)
+                setattr(self,attr,None)
+            elif line and tag not in ('POS','READY'):
+                # Surface helper startup errors instead of leaving a silent, stuck player.
+                if process.poll() is not None:
+                    messagebox.showerror('Windows media playback error',line,parent=self.root)
+                    setattr(self,attr,None)
+        if self.song_process and self.song_process.poll() is not None:
+            self.song_process=None
+            if self.song_playing:
+                self.song_playing=False;self.song_paused=False;self.song_state.configure(text='Playback stopped');self.refresh_song_buttons()
+        if self.bell_process and self.bell_process.poll() is not None:
+            self.bell_process=None
+            if self.current_bell_audio:
+                self.current_bell_audio=None;self.now_playing.configure(text='Ready')
+
     def play_bell(self,audio):
         path=os.path.join(AUDIO_DIR,audio)
         try:
-            self.mci.close('bell')
-            if self.bell_temp:
-                try:os.remove(self.bell_temp)
-                except OSError:pass
-                self.bell_temp=None
-            if os.path.splitext(audio)[1].lower()!='.wav':
-                self.ensure_ffmpeg()
-                fd,self.bell_temp=tempfile.mkstemp(prefix='muhyiddin-bell-',suffix='.wav');os.close(fd)
-                proc=subprocess.run([FFMPEG,'-hide_banner','-loglevel','error','-y','-i',path,'-vn','-ac','2','-ar','44100','-c:a','pcm_s16le',self.bell_temp],stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-                if proc.returncode:raise RuntimeError(proc.stderr.decode('utf-8','replace')[-1000:] or 'Could not decode bell audio.')
-                path=self.bell_temp
-            self.mci.open(path,'bell');self.mci.call('play bell');self.now_playing.configure(text='Playing bell: '+audio)
-        except Exception as e:messagebox.showerror('Bell audio error',str(e),parent=self.root)
+            self._stop_media('bell');self.current_bell_audio=audio
+            self.bell_process=self._start_media(path,'bell')
+            self.now_playing.configure(text='Playing bell: '+audio)
+        except Exception as e:
+            self.current_bell_audio=None
+            messagebox.showerror('Bell audio error',str(e),parent=self.root)
 
     def play_song(self,name):
         if name not in self.song_cache:
             try:self.song_cache[name]=self.decode_song(name)
             except Exception as e:messagebox.showerror('Song load error',str(e),parent=self.root);return
         try:
-            self.mci.close('school_song');self.current_song=None;self.song_playing=False;self.song_loaded=False;self.song_paused=False;self.progress['value']=0;self.remaining.configure(text='--:--')
+            self._stop_media('song')
             track=self.song_cache[name]
-            self.mci.open(track['path'],'school_song');self.mci.call('play school_song')
-            self.current_song=name;self.song_length=track['length'] or self.mci.status('school_song','length');self.song_loaded=True;self.song_playing=True;self.song_paused=False;self.song_selected=name;self.save_app_settings()
-            self.song_state.configure(text='Playing: '+name);self.refresh_song_buttons();self.update_song_progress()
-        except Exception as e:messagebox.showerror('Playback error',str(e),parent=self.root)
+            self.current_song=name;self.song_length=0;self.song_position=0;self.song_loaded=False;self.song_playing=True;self.song_paused=False;self.progress['value']=0;self.remaining.configure(text='--:--')
+            self.song_selected=name;self.save_app_settings()
+            self.song_state.configure(text='Opening: '+name);self.refresh_song_buttons()
+            self.song_process=self._start_media(track['path'],'song')
+        except Exception as e:
+            self.song_playing=False;self.song_loaded=False;self.song_state.configure(text='Could not play song')
+            messagebox.showerror('Playback error',str(e),parent=self.root)
 
     def toggle_song(self,name):
-        if name!=self.current_song or not self.song_playing:
+        if name!=self.current_song:
             self.play_song(name);return
-        try:
-            self.mci.call('pause school_song');self.song_playing=False;self.song_paused=True;self.song_state.configure(text='Paused: '+name);self.refresh_song_buttons()
-        except Exception as e:messagebox.showerror('Playback error',str(e),parent=self.root)
+        if self.song_paused:
+            self._send_media_command('song','PLAY');self.song_paused=False;self.song_playing=True;self.song_state.configure(text='Playing: '+name);self.refresh_song_buttons();return
+        if self.song_playing:
+            self._send_media_command('song','PAUSE');self.song_playing=False;self.song_paused=True;self.song_state.configure(text='Paused: '+name);self.refresh_song_buttons();return
+        self.play_song(name)
+
+    def _send_media_command(self,kind,command):
+        process=self.song_process if kind=='song' else self.bell_process
+        if process and process.poll() is None and process.stdin:
+            try:process.stdin.write(command+'\n');process.stdin.flush()
+            except (OSError,ValueError):pass
 
     def update_song_progress(self):
+        self._poll_media_events()
         if not self.current_song or not self.song_loaded:return
-        pos=self.mci.status('school_song','position');length=self.song_length or self.mci.status('school_song','length');remaining=max(0,length-pos)
+        pos=self.song_position;length=self.song_length;remaining=max(0,length-pos)
         self.remaining.configure(text='%02d:%02d'%(remaining//60000,(remaining//1000)%60))
         if length:self.progress['value']=min(100,100.0*pos/length)
-        if length and pos>=length and self.song_playing:
-            self.song_playing=False;self.song_paused=False;self.song_state.configure(text='Song finished');self.refresh_song_buttons()
 
     def show_settings(self):
         dlg=tk.Toplevel(self.root);dlg.title('Settings');dlg.configure(bg='white');dlg.transient(self.root);dlg.grab_set();dlg.resizable(False,False)
@@ -560,17 +518,10 @@ class SchoolBellApp:
             self.last_minute=minute
             bell=next((b for b in self.bells if b['time']==now.strftime('%H:%M')),None)
             if bell:self.play_bell(bell['audio'])
-        self.update_song_progress();self.root.after(250,self.tick)
+        self._poll_media_events();self.update_song_progress();self.root.after(250,self.tick)
 
     def close(self):
-        self.mci.close_all()
-        if self.bell_temp:
-            try:os.remove(self.bell_temp)
-            except OSError:pass
-        for track in list(self.song_cache.values()):
-            if track.get('temp'):
-                try:os.remove(track['temp'])
-                except OSError:pass
+        self._stop_media('song');self._stop_media('bell')
         self.song_cache.clear()
         self.root.destroy()
 
