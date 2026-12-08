@@ -1,0 +1,26 @@
+BELL TIMINGS
+============
+
+06:55
+BELL.wav
+Main Gate Open
+
+07:00
+BELL.wav
+Assembly
+
+09:30
+MUH_BELL.wav
+Interval start
+
+09:45
+MUH_BELL.wav
+Interval end
+
+11:45
+BELL.wav
+end of session primary
+
+12:55
+BELL.wav
+end of session secondary

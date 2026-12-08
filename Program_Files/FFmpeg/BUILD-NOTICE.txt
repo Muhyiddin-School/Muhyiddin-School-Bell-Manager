@@ -1,0 +1,4 @@
+FFmpeg 9.1 essentials Windows build
+Build source: https://www.gyan.dev/ffmpeg/builds/
+FFmpeg source: https://ffmpeg.org/download.html
+This static build is GPLv3; see LICENSE.txt.
