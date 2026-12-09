@@ -1,18 +1,10 @@
-# Generated portable application and build output
-Portable/
+# Local build scratch only; the portable runtime stays tracked.
+build/
+dist/
 PortableBuild/
 PortableFooterBuild/
 portable-build-work/
-build/
-dist/
 *.spec
-
-# Python runtime installers and extracted private runtimes
-Program_Files/Python*/
-Program_Files/python-*-amd64.exe
-
-# Python cache and local environments
 __pycache__/
-*.py[cod]
 .venv/
 venv/

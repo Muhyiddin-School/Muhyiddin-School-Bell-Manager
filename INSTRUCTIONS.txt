@@ -1,8 +1,0 @@
-1. Install python
-
-2. To open the application run
-"Start School Bell.bat"
-
-3. To create a desktop shortcut run
-"create_desktop_shortcut.bat"
-
