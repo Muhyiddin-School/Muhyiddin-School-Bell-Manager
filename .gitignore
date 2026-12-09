@@ -1,6 +1,7 @@
 # Generated portable application and build output
 Portable/
 PortableBuild/
+PortableFooterBuild/
 portable-build-work/
 build/
 dist/

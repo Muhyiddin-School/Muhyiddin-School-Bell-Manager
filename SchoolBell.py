@@ -170,6 +170,12 @@ class SchoolBellApp:
         clock_box=ttk.Frame(header,style='Card.TFrame');clock_box.pack(side='right',anchor='center')
         self.clock_label=ttk.Label(clock_box,text='',style='Card.TLabel',foreground=ACCENT,font=('Segoe UI',22,'bold'));self.clock_label.pack(anchor='e')
         self.date_label=ttk.Label(clock_box,text='',style='Card.TLabel',foreground='#656870',font=('Segoe UI',10));self.date_label.pack(anchor='e')
+        footer=tk.Frame(self.root,bg='white',pady=7)
+        footer.pack(side='bottom',fill='x')
+        credits=tk.Frame(footer,bg='white')
+        credits.pack(side='right',padx=(0,24))
+        tk.Label(credits,text='Developed by saaiqSAS',bg='white',fg='#4B4D53',font=('Segoe UI',10,'bold')).pack(side='left',padx=(0,6))
+        tk.Label(credits,text='·  assisted by Codex',bg='white',fg='#92939A',font=('Segoe UI',8)).pack(side='left')
         main=ttk.Frame(self.root,padding=(28,22,28,18));main.pack(fill='both',expand=True)
         intro=ttk.Frame(main);intro.pack(fill='x',pady=(0,18))
         ttk.Label(intro,text='Good day, school.',font=('Segoe UI',24,'bold')).pack(side='left',anchor='w')
@@ -210,10 +216,6 @@ class SchoolBellApp:
         self.add_bell_audio_btn=self.make_button(bell_actions,'＋ Add bell audio',self.add_bell_audio,soft=True);self.add_bell_audio_btn.pack(side='left')
         self.bell_rows=self.scroll_rows(manual,height=185)
         self.bell_rows.bind('<Configure>',lambda e:self.wrap_row_buttons(e,self.bell_text_buttons))
-        footer=tk.Frame(self.root,bg='white',pady=7);footer.pack(fill='x',side='bottom')
-        tk.Label(footer,text='Developed by saaiqSAS',bg='white',fg='#4B4D53',font=('Segoe UI',10,'bold')).pack(side='left',expand=True,anchor='e',padx=(0,6))
-        tk.Label(footer,text='·  assisted by Codex',bg='white',fg='#92939A',font=('Segoe UI',8)).pack(side='left',expand=True,anchor='w',padx=(0,4))
-
     def scroll_rows(self,parent,height):
         shell=ttk.Frame(parent,style='Card.TFrame');shell.pack(fill='both',expand=True)
         canvas=tk.Canvas(shell,height=height,background='white',highlightthickness=0,borderwidth=0)
